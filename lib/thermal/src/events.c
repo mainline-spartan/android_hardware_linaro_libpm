@@ -123,6 +123,12 @@ thermal_error_t thermal_events_handle(struct thermal_handler *th, void *arg)
 	if (!th)
 		return THERMAL_ERROR;
 
+	/*
+	 * The event callbacks may be set after thermal_init() (the Android thermal HAL does so):
+	 * refresh the enabled events here, or every event stays filtered out.
+	 */
+	thermal_events_ops_init(&th->ops->events);
+
 	if (nl_cb_set(th->cb_event, NL_CB_VALID, NL_CB_CUSTOM,
 		      handle_thermal_event, &thp))
 		return THERMAL_ERROR;
