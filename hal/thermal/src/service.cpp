@@ -20,11 +20,6 @@
 #include <android-base/logging.h>
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
-#include <hidl/HidlTransportSupport.h>
-
-// libhwbinder:
-using ::android::hardware::setupTransportPolling;
-using ::android::hardware::handleTransportPoll;
 
 // libutils:
 using ::android::Looper;
@@ -45,10 +40,11 @@ static int shutdown(thermal_hal_error_t exit_code)
 	exit(exit_code);
 }
 
-static int transportCallback(int fd, __attribute__((unused)) int event,
+static int transportCallback(__attribute__((unused)) int fd, __attribute__((unused)) int event,
 			     __attribute__((unused)) void *data)
 {
-	handleTransportPoll(fd);
+	/* AIDL (NDK) binder commands, polled from the looper: single-threaded service */
+	ABinderProcess_handlePolledCommands();
 	return 1;
 }
 
@@ -56,8 +52,7 @@ static bool setupTransportCallback(Looper *looper)
 {
 	int fd;
 
-	fd = setupTransportPolling();
-	if (fd < 0)
+	if (ABinderProcess_setupPolling(&fd) != STATUS_OK || fd < 0)
 		return false;
 
 	if (!looper->addFd(fd, 0, Looper::EVENT_INPUT, transportCallback, NULL))
@@ -109,8 +104,13 @@ int main(int /* argc */, char** /* argv */)
             AServiceManager_addService(thermal->asBinder().get(), instance.c_str());
 	CHECK(status == STATUS_OK);
 
-	ABinderProcess_joinThreadPool();
-	looper->pollAll(-1);
+	/*
+	 * Binder is served from the looper (setupTransportCallback, polled binder fd), together with
+	 * the thermal netlink event fd. ABinderProcess_joinThreadPool() would block this thread in
+	 * binder forever and the looper (thermal trip events -> framework callbacks) would never run.
+	 */
+	for (;;)
+		looper->pollAll(-1);
 
 	return EXIT_FAILURE;  // should not reach
 }

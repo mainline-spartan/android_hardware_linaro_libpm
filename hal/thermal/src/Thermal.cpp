@@ -15,6 +15,7 @@
  */
 #define LOG_TAG "android.hardware.thermal-service.linaro-generic"
 
+#include <algorithm>
 #include <cmath>
 #include <set>
 
@@ -52,8 +53,11 @@ ndk::ScopedAStatus Thermal::getTemperatures(std::vector<Temperature>* temperatur
 	for (auto &p : m_config.m_temperature) {
 		int temperature = getThermalZonetemp(p.name);
 
-		if (temperature != INT_MAX)
+		if (temperature != INT_MAX) {
 			p.value = temperature / 1000.0;
+			/* report the current severity too, not only from trip events */
+			p.throttlingStatus = throttlingSeverity(p.name, p.value);
+		}
 	}
 
 	*temperatures = m_config.m_temperature;
@@ -237,6 +241,58 @@ ndk::ScopedAStatus Thermal::unregisterThermalChangedCallback(const std::shared_p
 	m_callbacks.erase(it);
 
 	return ndk::ScopedAStatus::ok();
+}
+
+/*
+ * IThermal V2: cooling device change callbacks. They are accepted and kept (the framework
+ * registers one); cooling device state changes are not forwarded yet.
+ */
+ndk::ScopedAStatus Thermal::registerCoolingDeviceChangedCallbackWithType(
+		const std::shared_ptr<ICoolingDeviceChangedCallback>& in_callback,
+		__attribute__((unused)) CoolingType in_type)
+{
+	std::lock_guard<std::mutex> cbLock(m_cdev_callback_mutex);
+
+	if (in_callback == nullptr)
+		return ndk::ScopedAStatus::fromExceptionCodeWithMessage(EX_ILLEGAL_ARGUMENT, "Invalid nullptr callback");
+
+	if (std::any_of(m_cdev_callbacks.begin(), m_cdev_callbacks.end(),
+			[&](const std::shared_ptr<ICoolingDeviceChangedCallback>& c) {
+				return interfacesEqual(c, in_callback);
+			}))
+		return ndk::ScopedAStatus::fromExceptionCodeWithMessage(EX_ILLEGAL_ARGUMENT, "Callback already registered");
+
+	m_cdev_callbacks.push_back(in_callback);
+
+	return ndk::ScopedAStatus::ok();
+}
+
+ndk::ScopedAStatus Thermal::unregisterCoolingDeviceChangedCallback(
+		const std::shared_ptr<ICoolingDeviceChangedCallback>& in_callback)
+{
+	std::lock_guard<std::mutex> cbLock(m_cdev_callback_mutex);
+
+	if (in_callback == nullptr)
+		return ndk::ScopedAStatus::fromExceptionCodeWithMessage(EX_ILLEGAL_ARGUMENT, "Invalid nullptr callback");
+
+	auto it = std::remove_if(m_cdev_callbacks.begin(), m_cdev_callbacks.end(),
+				 [&](const std::shared_ptr<ICoolingDeviceChangedCallback>& c) {
+					 return interfacesEqual(c, in_callback);
+				 });
+
+	if (it == m_cdev_callbacks.end())
+		return ndk::ScopedAStatus::fromExceptionCodeWithMessage(EX_ILLEGAL_ARGUMENT, "Callback wasn't registered");
+
+	m_cdev_callbacks.erase(it, m_cdev_callbacks.end());
+
+	return ndk::ScopedAStatus::ok();
+}
+
+/* IThermal V3: no skin temperature forecast model */
+ndk::ScopedAStatus Thermal::forecastSkinTemperature(__attribute__((unused)) int32_t in_forecastSeconds,
+						    __attribute__((unused)) float* _aidl_return)
+{
+	return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
 }
 
 /**
